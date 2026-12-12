@@ -91,7 +91,7 @@ LANGUAGES = {
         "about_title": "Über",
         "about_text": (
             "<h2>Windows Passwort Finder</h2>"
-            "<p><b>Version:</b> 1.0.9</p>"
+            "<p><b>Version:</b> 1.0.10</p>"
             "<p>Eine grafische Oberfläche für das Tool <b>chntpw</b>.</p>"
             "<p>Entwickelt mit PyQt6 und der Liebe zur Open‑Source‑Community.</p>"
             "<p>© 2025 – Jürg Rechsteiner</p>"

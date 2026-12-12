@@ -1,7 +1,7 @@
 # Maintainer: Jürg Rechsteiner <info@computer-experte.ch>
 pkgname=chntpw-gui-git
 _pkgname=chntpw-gui
-pkgver=1.0.9
+pkgver=1.0.10
 pkgrel=1
 pkgdesc="Grafische Oberfläche (PyQt6) für chntpw zum Zurücksetzen/Ändern von Windows-Passwörtern"
 arch=('any')
@@ -33,7 +33,7 @@ package() {
     fi
 
     # Icon (skalierbares SVG, hicolor-Theme)
-    install -Dm644 icons/chntpw-gui.svg \
+    install -Dm644 chntpw-gui.svg \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/chntpw-gui.svg"
 
     # .desktop-Datei
