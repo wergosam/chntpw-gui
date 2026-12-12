@@ -1,21 +1,5 @@
 #!/usr/bin/env python3
 # chntpw-gui.py – Windows Passwort Finder mit automatischer Abhängigkeitsinstallation
-# Version 1.08 – Mehrsprachig (DE/EN) + verbesserte Menüleiste
-#
-# Änderungen in 1.08:
-#  - Abhängigkeits-Check crasht nicht mehr beim Start ohne Terminal (kein input())
-#  - chntpw unterstützt nativ nur das Löschen (Leeren) des Passworts, nicht das
-#    Setzen eines beliebigen neuen Passworts -> Passwortfeld entsprechend angepasst,
-#    kein Klartext-Passwort mehr als Kommandozeilenargument oder im UI/Log sichtbar
-#  - SAM-Datei wird vor jeder Änderung automatisch gesichert (SAM.bak)
-#  - Warnung bei erkanntem hiberfil.sys (Ruhezustand/Schnellstart) vor dem Mounten
-#  - Mehrfach-Installationsbefehle (z.B. Debian "apt update && apt install") funktionieren jetzt korrekt
-#  - PyQt6 wird auf Arch/Manjaro über pacman statt pip installiert
-#  - "Partition aushängen"-Button ergänzt
-#  - pkexec ist jetzt zwingend für privilegierte Aktionen (kein unzuverlässiger sudo-Fallback ohne Terminal)
-#  - "Datei"-Menü: Sprache wird jetzt direkt per Flyout-Untermenü gewählt (kein separates
-#    Einstellungen-Fenster mehr); "Beenden" ergänzt
-#  - Vier weitere Sprachen ergänzt: Français, Italiano, Español, Português (Brasil) – insgesamt 6 Sprachen
 
 import os
 import sys
@@ -107,7 +91,7 @@ LANGUAGES = {
         "about_title": "Über",
         "about_text": (
             "<h2>Windows Passwort Finder</h2>"
-            "<p><b>Version:</b> 1.08</p>"
+            "<p><b>Version:</b> 1.0.9</p>"
             "<p>Eine grafische Oberfläche für das Tool <b>chntpw</b>.</p>"
             "<p>Entwickelt mit PyQt6 und der Liebe zur Open‑Source‑Community.</p>"
             "<p>© 2025 – Jürg Rechsteiner</p>"
