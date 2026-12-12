@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 # chntpw-gui.py – Windows Passwort Finder mit automatischer Abhängigkeitsinstallation
-# Version 1.06 – Mehrsprachig (DE/EN) + verbesserte Menüleiste
+# Version 1.08 – Mehrsprachig (DE/EN) + verbesserte Menüleiste
+#
+# Änderungen in 1.08:
+#  - Abhängigkeits-Check crasht nicht mehr beim Start ohne Terminal (kein input())
+#  - chntpw unterstützt nativ nur das Löschen (Leeren) des Passworts, nicht das
+#    Setzen eines beliebigen neuen Passworts -> Passwortfeld entsprechend angepasst,
+#    kein Klartext-Passwort mehr als Kommandozeilenargument oder im UI/Log sichtbar
+#  - SAM-Datei wird vor jeder Änderung automatisch gesichert (SAM.bak)
+#  - Warnung bei erkanntem hiberfil.sys (Ruhezustand/Schnellstart) vor dem Mounten
+#  - Mehrfach-Installationsbefehle (z.B. Debian "apt update && apt install") funktionieren jetzt korrekt
+#  - PyQt6 wird auf Arch/Manjaro über pacman statt pip installiert
+#  - "Partition aushängen"-Button ergänzt
+#  - pkexec ist jetzt zwingend für privilegierte Aktionen (kein unzuverlässiger sudo-Fallback ohne Terminal)
+#  - "Datei"-Menü: Sprache wird jetzt direkt per Flyout-Untermenü gewählt (kein separates
+#    Einstellungen-Fenster mehr); "Beenden" ergänzt
+#  - Vier weitere Sprachen ergänzt: Français, Italiano, Español, Português (Brasil) – insgesamt 6 Sprachen
 
 import os
 import sys
@@ -18,7 +33,7 @@ def load_config():
         try:
             with open(CONFIG_FILE, "r") as f:
                 return json.load(f)
-        except:
+        except (OSError, json.JSONDecodeError):
             pass
     return {"language": "de"}
 
@@ -32,30 +47,28 @@ LANGUAGES = {
     "de": {
         "window_title": "Windows Passwort Finder – {distro}",
         "title_label": "🔐  Windows Passwort Finder",
-        "subtitle_label": "Benutzer anzeigen · Passwort zurücksetzen/ändern  ·  {distro}",
+        "subtitle_label": "Benutzer anzeigen · Passwort zurücksetzen  ·  {distro}",
         "distro_info": "🐧  {name}  ·  chntpw: {chntpw}  ·  udisksctl: {udisksctl}",
         "hint_text": (
             "• Dieses Tool zeigt die Benutzernamen der Windows‑SAM‑Datei an.\n"
             "• Das aktuelle Passwort kann nicht angezeigt werden (es ist gehasht).\n"
-            "• Mit 'Passwort zurücksetzen/ändern' können Sie ein neues Passwort setzen.\n"
-            "• Lassen Sie das Passwort-Feld leer, wird das Passwort entfernt (leer).\n"
-            "• Für alle Aktionen werden Administrator‑Rechte benötigt (pkexec/sudo)."
+            "• Mit 'Passwort zurücksetzen' wird das Passwort des Benutzers geleert (entfernt).\n"
+            "• chntpw kann kein beliebiges neues Passwort setzen, nur löschen.\n"
+            "• Vor jeder Änderung wird automatisch eine Sicherungskopie der SAM‑Datei angelegt.\n"
+            "• Für alle Aktionen werden Administrator‑Rechte benötigt (pkexec)."
         ),
         "section_partitions": "Windows‑Partitionen",
         "btn_refresh": "Partitionen neu scannen",
         "btn_mount": "Ausgewählte Partition mounten & Benutzer anzeigen",
-        "btn_reset": "Passwort zurücksetzen/ändern",
+        "btn_reset": "Passwort zurücksetzen",
         "section_log": "Ausgabe",
         "log_placeholder": "Hier erscheint die Ausgabe der Aktionen …",
         "menu_file": "Datei",
-        "menu_settings": "Einstellungen",
+        "menu_language": "Sprache",
+        "menu_quit": "Beenden",
         "menu_help": "Hilfe",
         "menu_anleitung": "Anleitung",
         "menu_about": "Über",
-        "settings_title": "Einstellungen",
-        "settings_language": "Sprache:",
-        "settings_lang_de": "Deutsch",
-        "settings_lang_en": "Englisch",
         "settings_ok": "OK",
         "settings_cancel": "Abbrechen",
         "help_title": "Anleitung",
@@ -67,12 +80,13 @@ LANGUAGES = {
             "<li><b>Windows‑Partition auswählen:</b> Die Liste zeigt alle erkannten NTFS/FAT‑Partitionen an. "
             "Klicken Sie auf die gewünschte Partition (meist die größte).</li>"
             "<li><b>Mounten (falls nötig):</b> Klicken Sie auf <i>„Ausgewählte Partition mounten & Benutzer anzeigen“</i>. "
-            "Sie werden nach Ihrem Administrator‑Passwort gefragt (über pkexec oder sudo).</li>"
+            "Sie werden nach Ihrem Administrator‑Passwort gefragt (über pkexec).</li>"
             "<li><b>Benutzerliste anzeigen:</b> Nach erfolgreichem Mount wird die SAM‑Datei ausgelesen und "
             "die Benutzernamen werden angezeigt.</li>"
-            "<li><b>Passwort zurücksetzen oder ändern:</b> Klicken Sie auf <i>„Passwort zurücksetzen/ändern“</i>. "
-            "Geben Sie den Benutzernamen ein und entweder ein neues Passwort oder lassen Sie das Feld leer, "
-            "um das Passwort zu entfernen (leeres Passwort).</li>"
+            "<li><b>Passwort zurücksetzen:</b> Klicken Sie auf <i>„Passwort zurücksetzen“</i> und geben Sie den "
+            "Benutzernamen ein. Das Passwort dieses Benutzers wird anschliessend geleert (entfernt). "
+            "chntpw kann kein beliebiges neues Passwort setzen, nur löschen – ein eventuell eingegebener "
+            "Text im Passwortfeld wird daher ignoriert.</li>"
             "<li><b>Abmelden oder Neustart:</b> Damit die Änderungen wirksam werden, müssen Sie sich abmelden "
             "oder das System neu starten.</li>"
             "</ol>"
@@ -81,23 +95,28 @@ LANGUAGES = {
             "<li>Das aktuelle Passwort kann <b>nicht</b> angezeigt werden (es ist gehasht).</li>"
             "<li>Das Tool funktioniert nur für <b>lokale</b> Windows‑Benutzer (keine Domänen‑Benutzer).</li>"
             "<li>Bei <b>BitLocker‑verschlüsselten</b> Partitionen ist die SAM‑Datei nicht lesbar.</li>"
-            "<li>Alle Aktionen erfordern Administrator‑Rechte (pkexec/sudo).</li>"
+            "<li>Wurde Windows mit aktiviertem <b>Schnellstart</b> heruntergefahren oder befindet sich im "
+            "<b>Ruhezustand</b> (hiberfil.sys vorhanden), warnt das Tool vor dem Mounten – bitte Windows "
+            "vorher vollständig herunterfahren, um Dateisystemschäden zu vermeiden.</li>"
+            "<li>Vor jeder Passwortänderung wird automatisch eine Sicherungskopie <code>SAM.bak</code> "
+            "im selben Verzeichnis angelegt.</li>"
+            "<li>Alle Aktionen erfordern Administrator‑Rechte (pkexec).</li>"
             "</ul>"
             "<p>Bei Problemen lesen Sie bitte die <a href='https://github.com/yourusername/windows-passwort-finder#readme'>Dokumentation</a>.</p>"
         ),
         "about_title": "Über",
         "about_text": (
             "<h2>Windows Passwort Finder</h2>"
-            "<p><b>Version:</b> 1.06</p>"
+            "<p><b>Version:</b> 1.08</p>"
             "<p>Eine grafische Oberfläche für das Tool <b>chntpw</b>.</p>"
             "<p>Entwickelt mit PyQt6 und der Liebe zur Open‑Source‑Community.</p>"
-            "<p>© 2025 – Ihr Name</p>"
-            "<p><a href='https://github.com/yourusername/windows-passwort-finder'>GitHub-Repository</a></p>"
+            "<p>© 2025 – Jürg Rechsteiner</p>"
+            "<p><a href='https://github.com/wergosam/chntpw-gui'>GitHub-Repository</a></p>"
         ),
-        "pw_dialog_title": "Passwort zurücksetzen / ändern",
+        "pw_dialog_title": "Passwort zurücksetzen",
         "pw_username": "Benutzername:",
-        "pw_new_password": "Neues Passwort (leer = Passwort löschen):",
-        "pw_hint": "Hinweis: Wenn Sie das Passwort-Feld leer lassen, wird das Passwort entfernt (leeres Passwort).",
+        "pw_new_password": "Neues Passwort (wird von chntpw nicht unterstützt – nur Löschen möglich):",
+        "pw_hint": "Hinweis: chntpw kann kein beliebiges neues Passwort setzen. Das Passwort des Benutzers wird immer geleert (entfernt), ein hier eingegebener Text wird ignoriert.",
         "err_no_partition": "Keine Windows‑Partitionen gefunden.",
         "err_no_sam": "In {path} wurde keine SAM‑Datei gefunden.\nMöglicherweise ist es keine Windows‑Systempartition.",
         "err_mount_failed": "Mountfehler",
@@ -107,46 +126,59 @@ LANGUAGES = {
         "err_username_empty": "Der Benutzername darf nicht leer sein.",
         "err_chntpw_failed": "Fehler beim Auslesen",
         "err_reset_failed": "Fehler beim Zurücksetzen",
+        "err_pkexec_missing": "pkexec ist nicht installiert. Ohne pkexec können keine privilegierten Aktionen ausgeführt werden.",
+        "err_unmount_failed": "Fehler beim Aushängen",
+        "title_info": "Hinweis",
+        "title_confirm": "Bestätigung",
+        "title_success": "Erfolg",
+        "title_warning": "Warnung",
         "info_select_partition": "Bitte wählen Sie eine Partition aus.",
         "info_mount_confirm": "Soll die Partition {device} gemountet werden?\nDazu werden Administrator‑Rechte benötigt.",
-        "info_reset_confirm": "Das Passwort für Benutzer '{username}' wird {action}\n\nFortfahren?",
-        "info_reset_set": "auf '{password}' gesetzt",
-        "info_reset_remove": "entfernt (leeres Passwort)",
-        "info_reset_success": "Passwort für Benutzer '{username}' wurde erfolgreich gesetzt.\n\n{output}",
-        "info_reset_changed": "✅  Passwort für '{username}' erfolgreich geändert.",
+        "info_reset_confirm": "Das Passwort für Benutzer '{username}' wird geleert (entfernt).\n\nFortfahren?",
         "info_reset_cleared": "✅  Passwort für '{username}' erfolgreich geleert.",
         "info_log_sam": "📂  SAM‑Datei: {path}",
         "info_log_userlist": "📋  Benutzerliste:\n{output}",
-        "info_log_reset": "🔄  Setze Passwort für '{username}' …",
+        "info_log_reset": "🔄  Lösche Passwort für '{username}' …",
         "info_log_error": "❌  Fehler: {error}",
+        "info_backup_created": "💾  Sicherungskopie erstellt: {path}",
+        "info_backup_failed": "⚠️  Sicherungskopie konnte nicht erstellt werden – Vorgang wird trotzdem fortgesetzt.",
+        "warn_hiberfil_title": "Ruhezustand / Schnellstart erkannt",
+        "warn_hiberfil_text": (
+            "Auf dieser Partition wurde die Datei hiberfil.sys gefunden. Das deutet darauf hin, "
+            "dass Windows im Ruhezustand ist oder mit aktiviertem Schnellstart heruntergefahren wurde.\n\n"
+            "Schreibzugriff auf eine solche Partition kann das Dateisystem beschädigen.\n\n"
+            "Bitte starten Sie Windows, deaktivieren Sie den Schnellstart und fahren Sie es vollständig "
+            "herunter, bevor Sie fortfahren.\n\nTrotzdem fortfahren?"
+        ),
+        "btn_unmount": "Partition aushängen",
+        "info_unmount_confirm": "Soll die Partition {device} ausgehängt werden?",
+        "info_unmount_success": "✅  Partition {device} erfolgreich ausgehängt.",
     },
     "en": {
         "window_title": "Windows Password Finder – {distro}",
         "title_label": "🔐  Windows Password Finder",
-        "subtitle_label": "Show users · Reset/change password  ·  {distro}",
+        "subtitle_label": "Show users · Reset password  ·  {distro}",
         "distro_info": "🐧  {name}  ·  chntpw: {chntpw}  ·  udisksctl: {udisksctl}",
         "hint_text": (
             "• This tool shows the usernames from the Windows SAM file.\n"
             "• The current password cannot be displayed (it is hashed).\n"
-            "• With 'Reset/change password' you can set a new password.\n"
-            "• Leave the password field empty to remove the password (empty).\n"
-            "• All actions require administrator privileges (pkexec/sudo)."
+            "• 'Reset password' clears (removes) the user's password.\n"
+            "• chntpw cannot set an arbitrary new password, only clear it.\n"
+            "• A backup of the SAM file is created automatically before any change.\n"
+            "• All actions require administrator privileges (pkexec)."
         ),
         "section_partitions": "Windows Partitions",
         "btn_refresh": "Rescan partitions",
         "btn_mount": "Mount selected partition & show users",
-        "btn_reset": "Reset/change password",
+        "btn_reset": "Reset password",
         "section_log": "Output",
         "log_placeholder": "Output of actions will appear here …",
         "menu_file": "File",
-        "menu_settings": "Settings",
+        "menu_language": "Language",
+        "menu_quit": "Quit",
         "menu_help": "Help",
         "menu_anleitung": "Instructions",
         "menu_about": "About",
-        "settings_title": "Settings",
-        "settings_language": "Language:",
-        "settings_lang_de": "German",
-        "settings_lang_en": "English",
         "settings_ok": "OK",
         "settings_cancel": "Cancel",
         "help_title": "Instructions",
@@ -158,12 +190,12 @@ LANGUAGES = {
             "<li><b>Select Windows partition:</b> The list shows all detected NTFS/FAT partitions. "
             "Click on the desired partition (usually the largest one).</li>"
             "<li><b>Mount (if needed):</b> Click on <i>„Mount selected partition & show users“</i>. "
-            "You will be asked for your administrator password (via pkexec or sudo).</li>"
+            "You will be asked for your administrator password (via pkexec).</li>"
             "<li><b>Show user list:</b> After successful mounting, the SAM file is read and the "
             "usernames are displayed.</li>"
-            "<li><b>Reset or change password:</b> Click on <i>„Reset/change password“</i>. "
-            "Enter the username and either a new password or leave the field empty to "
-            "remove the password (empty password).</li>"
+            "<li><b>Reset password:</b> Click on <i>„Reset password“</i> and enter the username. "
+            "That user's password will then be cleared (removed). chntpw cannot set an arbitrary "
+            "new password, only clear it – any text typed into the password field is ignored.</li>"
             "<li><b>Logout or restart:</b> For the changes to take effect, you must log out "
             "or restart the system.</li>"
             "</ol>"
@@ -172,23 +204,28 @@ LANGUAGES = {
             "<li>The current password <b>cannot</b> be displayed (it is hashed).</li>"
             "<li>This tool works only for <b>local</b> Windows users (no domain users).</li>"
             "<li>On <b>BitLocker‑encrypted</b> partitions, the SAM file is not readable.</li>"
-            "<li>All actions require administrator privileges (pkexec/sudo).</li>"
+            "<li>If Windows was shut down with <b>Fast Startup</b> enabled or is <b>hibernated</b> "
+            "(hiberfil.sys present), the tool warns before mounting – please fully shut down Windows "
+            "first to avoid filesystem damage.</li>"
+            "<li>A backup copy <code>SAM.bak</code> is created automatically in the same directory "
+            "before any password change.</li>"
+            "<li>All actions require administrator privileges (pkexec).</li>"
             "</ul>"
             "<p>If you encounter issues, please read the <a href='https://github.com/yourusername/windows-passwort-finder#readme'>documentation</a>.</p>"
         ),
         "about_title": "About",
         "about_text": (
             "<h2>Windows Password Finder</h2>"
-            "<p><b>Version:</b> 1.06</p>"
+            "<p><b>Version:</b> 1.08</p>"
             "<p>A graphical interface for the <b>chntpw</b> tool.</p>"
             "<p>Developed with PyQt6 and love for the open‑source community.</p>"
-            "<p>© 2025 – Your Name</p>"
-            "<p><a href='https://github.com/yourusername/windows-passwort-finder'>GitHub Repository</a></p>"
+            "<p>© 2025 – Jürg Rechsteiner</p>"
+            "<p><a href='https://github.com/wergosam/chntpw-gui'>GitHub Repository</a></p>"
         ),
-        "pw_dialog_title": "Reset / change password",
+        "pw_dialog_title": "Reset password",
         "pw_username": "Username:",
-        "pw_new_password": "New password (empty = remove password):",
-        "pw_hint": "Hint: If you leave the password field empty, the password will be removed (empty).",
+        "pw_new_password": "New password (not supported by chntpw – clearing only):",
+        "pw_hint": "Hint: chntpw cannot set an arbitrary new password. The user's password is always cleared (removed); any text entered here is ignored.",
         "err_no_partition": "No Windows partitions found.",
         "err_no_sam": "No SAM file found in {path}.\nPossibly not a Windows system partition.",
         "err_mount_failed": "Mount error",
@@ -198,19 +235,282 @@ LANGUAGES = {
         "err_username_empty": "Username cannot be empty.",
         "err_chntpw_failed": "Error reading",
         "err_reset_failed": "Error resetting",
+        "err_pkexec_missing": "pkexec is not installed. Privileged actions cannot be performed without pkexec.",
+        "err_unmount_failed": "Unmount error",
+        "title_info": "Information",
+        "title_confirm": "Confirmation",
+        "title_success": "Success",
+        "title_warning": "Warning",
         "info_select_partition": "Please select a partition.",
         "info_mount_confirm": "Mount partition {device}?\nAdministrator privileges are required.",
-        "info_reset_confirm": "The password for user '{username}' will be {action}\n\nContinue?",
-        "info_reset_set": "set to '{password}'",
-        "info_reset_remove": "removed (empty password)",
-        "info_reset_success": "Password for user '{username}' was successfully set.\n\n{output}",
-        "info_reset_changed": "✅  Password for '{username}' successfully changed.",
+        "info_reset_confirm": "The password for user '{username}' will be cleared (removed).\n\nContinue?",
         "info_reset_cleared": "✅  Password for '{username}' successfully cleared.",
         "info_log_sam": "📂  SAM file: {path}",
         "info_log_userlist": "📋  User list:\n{output}",
-        "info_log_reset": "🔄  Setting password for '{username}' …",
+        "info_log_reset": "🔄  Clearing password for '{username}' …",
         "info_log_error": "❌  Error: {error}",
-    }
+        "info_backup_created": "💾  Backup created: {path}",
+        "info_backup_failed": "⚠️  Could not create a backup – continuing anyway.",
+        "warn_hiberfil_title": "Hibernation / Fast Startup detected",
+        "warn_hiberfil_text": (
+            "A hiberfil.sys file was found on this partition. This indicates Windows is hibernated "
+            "or was shut down with Fast Startup enabled.\n\n"
+            "Write access to such a partition can damage the filesystem.\n\n"
+            "Please boot Windows, disable Fast Startup and fully shut it down before continuing.\n\n"
+            "Continue anyway?"
+        ),
+        "btn_unmount": "Unmount partition",
+        "info_unmount_confirm": "Unmount partition {device}?",
+        "info_unmount_success": "✅  Partition {device} successfully unmounted.",
+    },
+    "fr": {
+        "window_title": 'Windows Password Finder – {distro}',
+        "title_label": '🔐  Windows Password Finder',
+        "subtitle_label": 'Afficher les utilisateurs · Réinitialiser le mot de passe  ·  {distro}',
+        "distro_info": '🐧  {name}  ·  chntpw : {chntpw}  ·  udisksctl : {udisksctl}',
+        "hint_text": "• Cet outil affiche les noms d'utilisateur du fichier SAM de Windows.\n• Le mot de passe actuel ne peut pas être affiché (il est haché).\n• « Réinitialiser le mot de passe » efface (supprime) le mot de passe de l'utilisateur.\n• chntpw ne peut pas définir un nouveau mot de passe arbitraire, seulement l'effacer.\n• Une copie de sauvegarde du fichier SAM est créée automatiquement avant toute modification.\n• Toutes les actions nécessitent des droits d'administrateur (pkexec).",
+        "section_partitions": 'Partitions Windows',
+        "btn_refresh": 'Analyser à nouveau les partitions',
+        "btn_mount": 'Monter la partition sélectionnée et afficher les utilisateurs',
+        "btn_reset": 'Réinitialiser le mot de passe',
+        "section_log": 'Sortie',
+        "log_placeholder": 'La sortie des actions apparaîtra ici …',
+        "menu_file": 'Fichier',
+        "menu_language": 'Langue',
+        "menu_quit": 'Quitter',
+        "menu_help": 'Aide',
+        "menu_anleitung": 'Instructions',
+        "menu_about": 'À propos',
+        "settings_ok": 'OK',
+        "settings_cancel": 'Annuler',
+        "help_title": 'Instructions',
+        "help_text": "<h2>📖 Instructions – Windows Password Finder</h2><p>Cet outil vous permet de réinitialiser les mots de passe des utilisateurs Windows locaux.</p><h3>Étape par étape :</h3><ol><li><b>Sélectionner la partition Windows :</b> La liste affiche toutes les partitions NTFS/FAT détectées. Cliquez sur la partition souhaitée (généralement la plus grande).</li><li><b>Monter (si nécessaire) :</b> Cliquez sur <i>« Monter la partition sélectionnée et afficher les utilisateurs »</i>. Votre mot de passe administrateur vous sera demandé (via pkexec).</li><li><b>Afficher la liste des utilisateurs :</b> Une fois le montage réussi, le fichier SAM est lu et les noms d'utilisateur sont affichés.</li><li><b>Réinitialiser le mot de passe :</b> Cliquez sur <i>« Réinitialiser le mot de passe »</i> et saisissez le nom d'utilisateur. Le mot de passe de cet utilisateur sera alors effacé (supprimé). chntpw ne peut pas définir un nouveau mot de passe arbitraire, seulement l'effacer – tout texte éventuellement saisi dans le champ de mot de passe est donc ignoré.</li><li><b>Déconnexion ou redémarrage :</b> Pour que les modifications prennent effet, vous devez vous déconnecter ou redémarrer le système.</li></ol><h3>Remarques importantes :</h3><ul><li>Le mot de passe actuel <b>ne peut pas</b> être affiché (il est haché).</li><li>Cet outil ne fonctionne que pour les utilisateurs Windows <b>locaux</b> (pas les comptes de domaine).</li><li>Sur les partitions chiffrées avec <b>BitLocker</b>, le fichier SAM n'est pas lisible.</li><li>Si Windows a été arrêté avec le <b>démarrage rapide</b> activé ou est en <b>veille prolongée</b> (hiberfil.sys présent), l'outil affiche un avertissement avant le montage – veuillez arrêter complètement Windows au préalable pour éviter d'endommager le système de fichiers.</li><li>Avant chaque modification de mot de passe, une copie de sauvegarde <code>SAM.bak</code> est créée automatiquement dans le même répertoire.</li><li>Toutes les actions nécessitent des droits d'administrateur (pkexec).</li></ul><p>En cas de problème, veuillez consulter la <a href='https://github.com/yourusername/windows-passwort-finder#readme'>documentation</a>.</p>",
+        "about_title": 'À propos',
+        "about_text": "<h2>Windows Password Finder</h2><p><b>Version :</b> 1.08</p><p>Une interface graphique pour l'outil <b>chntpw</b>.</p><p>Développé avec PyQt6 et l'amour de la communauté open source.</p><p>© 2025 – Jürg Rechsteiner</p><p><a href='https://github.com/wergosam/chntpw-gui'>Dépôt GitHub</a></p>",
+        "pw_dialog_title": 'Réinitialiser le mot de passe',
+        "pw_username": "Nom d'utilisateur :",
+        "pw_new_password": 'Nouveau mot de passe (non pris en charge par chntpw – effacement uniquement) :',
+        "pw_hint": "Remarque : chntpw ne peut pas définir un nouveau mot de passe arbitraire. Le mot de passe de l'utilisateur est toujours effacé (supprimé) ; tout texte saisi ici est ignoré.",
+        "err_no_partition": 'Aucune partition Windows trouvée.',
+        "err_no_sam": "Aucun fichier SAM trouvé dans {path}.\nIl ne s'agit peut-être pas d'une partition système Windows.",
+        "err_mount_failed": 'Erreur de montage',
+        "err_mount_detail": 'Erreur lors du montage de {device} :\n{error}',
+        "err_mount_point": 'Impossible de déterminer le point de montage.',
+        "err_sam_not_found": "Aucun fichier SAM trouvé. Veuillez d'abord sélectionner une partition.",
+        "err_username_empty": "Le nom d'utilisateur ne peut pas être vide.",
+        "err_chntpw_failed": 'Erreur lors de la lecture',
+        "err_reset_failed": 'Erreur lors de la réinitialisation',
+        "err_pkexec_missing": "pkexec n'est pas installé. Sans pkexec, aucune action privilégiée ne peut être exécutée.",
+        "err_unmount_failed": 'Erreur lors du démontage',
+        "title_info": 'Information',
+        "title_confirm": 'Confirmation',
+        "title_success": 'Succès',
+        "title_warning": 'Avertissement',
+        "info_select_partition": 'Veuillez sélectionner une partition.',
+        "info_mount_confirm": "Monter la partition {device} ?\nDes droits d'administrateur sont nécessaires.",
+        "info_reset_confirm": "Le mot de passe de l'utilisateur « {username} » sera effacé (supprimé).\n\nContinuer ?",
+        "info_reset_cleared": '✅  Mot de passe de « {username} » effacé avec succès.',
+        "info_log_sam": '📂  Fichier SAM : {path}',
+        "info_log_userlist": '📋  Liste des utilisateurs :\n{output}',
+        "info_log_reset": '🔄  Effacement du mot de passe de « {username} » …',
+        "info_log_error": '❌  Erreur : {error}',
+        "info_backup_created": '💾  Copie de sauvegarde créée : {path}',
+        "info_backup_failed": "⚠️  Impossible de créer une copie de sauvegarde – l'opération se poursuit malgré tout.",
+        "warn_hiberfil_title": 'Mise en veille prolongée / démarrage rapide détecté',
+        "warn_hiberfil_text": "Le fichier hiberfil.sys a été trouvé sur cette partition. Cela indique que Windows est en veille prolongée ou a été arrêté avec le démarrage rapide activé.\n\nL'accès en écriture à une telle partition peut endommager le système de fichiers.\n\nVeuillez démarrer Windows, désactiver le démarrage rapide et l'arrêter complètement avant de continuer.\n\nContinuer quand même ?",
+        "btn_unmount": 'Démonter la partition',
+        "info_unmount_confirm": 'Démonter la partition {device} ?',
+        "info_unmount_success": '✅  Partition {device} démontée avec succès.',
+    },
+    "it": {
+        "window_title": 'Windows Password Finder – {distro}',
+        "title_label": '🔐  Windows Password Finder',
+        "subtitle_label": 'Mostra utenti · Reimposta password  ·  {distro}',
+        "distro_info": '🐧  {name}  ·  chntpw: {chntpw}  ·  udisksctl: {udisksctl}',
+        "hint_text": "• Questo strumento mostra i nomi utente del file SAM di Windows.\n• La password attuale non può essere visualizzata (è sottoposta a hash).\n• 'Reimposta password' cancella (rimuove) la password dell'utente.\n• chntpw non può impostare una nuova password a piacere, solo cancellarla.\n• Prima di ogni modifica viene creata automaticamente una copia di backup del file SAM.\n• Tutte le azioni richiedono i privilegi di amministratore (pkexec).",
+        "section_partitions": 'Partizioni Windows',
+        "btn_refresh": 'Ripeti scansione partizioni',
+        "btn_mount": 'Monta la partizione selezionata e mostra gli utenti',
+        "btn_reset": 'Reimposta password',
+        "section_log": 'Output',
+        "log_placeholder": "Qui verrà visualizzato l'output delle azioni …",
+        "menu_file": 'File',
+        "menu_language": 'Lingua',
+        "menu_quit": 'Esci',
+        "menu_help": 'Aiuto',
+        "menu_anleitung": 'Istruzioni',
+        "menu_about": 'Informazioni',
+        "settings_ok": 'OK',
+        "settings_cancel": 'Annulla',
+        "help_title": 'Istruzioni',
+        "help_text": "<h2>📖 Istruzioni – Windows Password Finder</h2><p>Questo strumento consente di reimpostare le password degli utenti Windows locali.</p><h3>Passo dopo passo:</h3><ol><li><b>Selezionare la partizione Windows:</b> L'elenco mostra tutte le partizioni NTFS/FAT rilevate. Fare clic sulla partizione desiderata (di solito la più grande).</li><li><b>Montare (se necessario):</b> Fare clic su <i>„Monta la partizione selezionata e mostra gli utenti“</i>. Verrà richiesta la password di amministratore (tramite pkexec).</li><li><b>Visualizzare l'elenco utenti:</b> Dopo il montaggio, il file SAM viene letto e vengono mostrati i nomi utente.</li><li><b>Reimpostare la password:</b> Fare clic su <i>„Reimposta password“</i> e inserire il nome utente. La password di questo utente verrà quindi cancellata (rimossa). chntpw non può impostare una password arbitraria, solo cancellarla – un eventuale testo inserito nel campo password viene quindi ignorato.</li><li><b>Disconnessione o riavvio:</b> Affinché le modifiche abbiano effetto, è necessario disconnettersi o riavviare il sistema.</li></ol><h3>Note importanti:</h3><ul><li>La password attuale <b>non può</b> essere visualizzata (è sottoposta a hash).</li><li>Lo strumento funziona solo per utenti Windows <b>locali</b> (non per utenti di dominio).</li><li>Nelle partizioni crittografate con <b>BitLocker</b>, il file SAM non è leggibile.</li><li>Se Windows è stato arrestato con <b>avvio rapido</b> attivo o è in <b>ibernazione</b> (hiberfil.sys presente), lo strumento avvisa prima del montaggio – arrestare completamente Windows in anticipo per evitare danni al file system.</li><li>Prima di ogni modifica della password viene creata automaticamente una copia di backup <code>SAM.bak</code> nella stessa directory.</li><li>Tutte le azioni richiedono i privilegi di amministratore (pkexec).</li></ul><p>In caso di problemi, consultare la <a href='https://github.com/yourusername/windows-passwort-finder#readme'>documentazione</a>.</p>",
+        "about_title": 'Informazioni',
+        "about_text": "<h2>Windows Password Finder</h2><p><b>Versione:</b> 1.08</p><p>Un'interfaccia grafica per lo strumento <b>chntpw</b>.</p><p>Sviluppato con PyQt6 e con l'amore per la comunità open source.</p><p>© 2025 – Jürg Rechsteiner</p><p><a href='https://github.com/wergosam/chntpw-gui'>Repository GitHub</a></p>",
+        "pw_dialog_title": 'Reimposta password',
+        "pw_username": 'Nome utente:',
+        "pw_new_password": 'Nuova password (non supportata da chntpw – solo cancellazione possibile):',
+        "pw_hint": "Nota: chntpw non può impostare una nuova password a piacere. La password dell'utente viene sempre cancellata (rimossa); qualsiasi testo inserito qui viene ignorato.",
+        "err_no_partition": 'Nessuna partizione Windows trovata.',
+        "err_no_sam": 'Nessun file SAM trovato in {path}.\nPotrebbe non essere una partizione di sistema Windows.',
+        "err_mount_failed": 'Errore di montaggio',
+        "err_mount_detail": 'Errore durante il montaggio di {device}:\n{error}',
+        "err_mount_point": 'Impossibile determinare il punto di montaggio.',
+        "err_sam_not_found": 'Nessun file SAM trovato. Selezionare prima una partizione.',
+        "err_username_empty": 'Il nome utente non può essere vuoto.',
+        "err_chntpw_failed": 'Errore durante la lettura',
+        "err_reset_failed": 'Errore durante il ripristino',
+        "err_pkexec_missing": 'pkexec non è installato. Senza pkexec non è possibile eseguire azioni privilegiate.',
+        "err_unmount_failed": 'Errore durante lo smontaggio',
+        "title_info": 'Informazione',
+        "title_confirm": 'Conferma',
+        "title_success": 'Operazione riuscita',
+        "title_warning": 'Attenzione',
+        "info_select_partition": 'Selezionare una partizione.',
+        "info_mount_confirm": 'Montare la partizione {device}?\nSono necessari i privilegi di amministratore.',
+        "info_reset_confirm": "La password dell'utente '{username}' verrà cancellata (rimossa).\n\nContinuare?",
+        "info_reset_cleared": "✅  Password di '{username}' cancellata con successo.",
+        "info_log_sam": '📂  File SAM: {path}',
+        "info_log_userlist": '📋  Elenco utenti:\n{output}',
+        "info_log_reset": "🔄  Cancellazione della password di '{username}' …",
+        "info_log_error": '❌  Errore: {error}',
+        "info_backup_created": '💾  Backup creato: {path}',
+        "info_backup_failed": "⚠️  Impossibile creare un backup – l'operazione continua comunque.",
+        "warn_hiberfil_title": 'Rilevata ibernazione / avvio rapido',
+        "warn_hiberfil_text": "Su questa partizione è stato trovato il file hiberfil.sys. Ciò indica che Windows è in ibernazione o è stato arrestato con l'avvio rapido attivo.\n\nL'accesso in scrittura a una partizione di questo tipo può danneggiare il file system.\n\nAvviare Windows, disattivare l'avvio rapido e arrestarlo completamente prima di continuare.\n\nContinuare comunque?",
+        "btn_unmount": 'Smonta partizione',
+        "info_unmount_confirm": 'Smontare la partizione {device}?',
+        "info_unmount_success": '✅  Partizione {device} smontata con successo.',
+    },
+    "es": {
+        "window_title": 'Windows Password Finder – {distro}',
+        "title_label": '🔐  Windows Password Finder',
+        "subtitle_label": 'Mostrar usuarios · Restablecer contraseña  ·  {distro}',
+        "distro_info": '🐧  {name}  ·  chntpw: {chntpw}  ·  udisksctl: {udisksctl}',
+        "hint_text": "• Esta herramienta muestra los nombres de usuario del archivo SAM de Windows.\n• La contraseña actual no se puede mostrar (está cifrada mediante hash).\n• 'Restablecer contraseña' borra (elimina) la contraseña del usuario.\n• chntpw no puede establecer una nueva contraseña arbitraria, solo borrarla.\n• Antes de cada cambio se crea automáticamente una copia de seguridad del archivo SAM.\n• Todas las acciones requieren privilegios de administrador (pkexec).",
+        "section_partitions": 'Particiones de Windows',
+        "btn_refresh": 'Volver a escanear particiones',
+        "btn_mount": 'Montar partición seleccionada y mostrar usuarios',
+        "btn_reset": 'Restablecer contraseña',
+        "section_log": 'Salida',
+        "log_placeholder": 'Aquí aparecerá la salida de las acciones …',
+        "menu_file": 'Archivo',
+        "menu_language": 'Idioma',
+        "menu_quit": 'Salir',
+        "menu_help": 'Ayuda',
+        "menu_anleitung": 'Instrucciones',
+        "menu_about": 'Acerca de',
+        "settings_ok": 'Aceptar',
+        "settings_cancel": 'Cancelar',
+        "help_title": 'Instrucciones',
+        "help_text": "<h2>📖 Instrucciones – Windows Password Finder</h2><p>Esta herramienta le permite restablecer las contraseñas de los usuarios locales de Windows.</p><h3>Paso a paso:</h3><ol><li><b>Seleccionar la partición de Windows:</b> La lista muestra todas las particiones NTFS/FAT detectadas. Haga clic en la partición deseada (normalmente la más grande).</li><li><b>Montar (si es necesario):</b> Haga clic en <i>«Montar partición seleccionada y mostrar usuarios»</i>. Se le pedirá su contraseña de administrador (a través de pkexec).</li><li><b>Mostrar la lista de usuarios:</b> Tras el montaje correcto, se lee el archivo SAM y se muestran los nombres de usuario.</li><li><b>Restablecer la contraseña:</b> Haga clic en <i>«Restablecer contraseña»</i> e introduzca el nombre de usuario. La contraseña de ese usuario se borrará (eliminará) a continuación. chntpw no puede establecer una contraseña arbitraria, solo borrarla, por lo que cualquier texto introducido en el campo de contraseña se ignora.</li><li><b>Cerrar sesión o reiniciar:</b> Para que los cambios surtan efecto, debe cerrar sesión o reiniciar el sistema.</li></ol><h3>Notas importantes:</h3><ul><li>La contraseña actual <b>no</b> se puede mostrar (está cifrada mediante hash).</li><li>Esta herramienta solo funciona con usuarios de Windows <b>locales</b> (no con usuarios de dominio).</li><li>En particiones cifradas con <b>BitLocker</b>, el archivo SAM no se puede leer.</li><li>Si Windows se apagó con el <b>inicio rápido</b> activado o está en <b>hibernación</b> (hiberfil.sys presente), la herramienta avisa antes de montar – apague Windows por completo primero para evitar daños en el sistema de archivos.</li><li>Antes de cada cambio de contraseña se crea automáticamente una copia de seguridad <code>SAM.bak</code> en el mismo directorio.</li><li>Todas las acciones requieren privilegios de administrador (pkexec).</li></ul><p>Si tiene problemas, consulte la <a href='https://github.com/yourusername/windows-passwort-finder#readme'>documentación</a>.</p>",
+        "about_title": 'Acerca de',
+        "about_text": "<h2>Windows Password Finder</h2><p><b>Versión:</b> 1.08</p><p>Una interfaz gráfica para la herramienta <b>chntpw</b>.</p><p>Desarrollado con PyQt6 y con cariño hacia la comunidad de código abierto.</p><p>© 2025 – Jürg Rechsteiner</p><p><a href='https://github.com/wergosam/chntpw-gui'>Repositorio de GitHub</a></p>",
+        "pw_dialog_title": 'Restablecer contraseña',
+        "pw_username": 'Nombre de usuario:',
+        "pw_new_password": 'Nueva contraseña (no compatible con chntpw – solo se puede borrar):',
+        "pw_hint": 'Nota: chntpw no puede establecer una nueva contraseña arbitraria. La contraseña del usuario siempre se borra (elimina); cualquier texto introducido aquí se ignora.',
+        "err_no_partition": 'No se encontraron particiones de Windows.',
+        "err_no_sam": 'No se encontró ningún archivo SAM en {path}.\nPuede que no sea una partición del sistema Windows.',
+        "err_mount_failed": 'Error de montaje',
+        "err_mount_detail": 'Error al montar {device}:\n{error}',
+        "err_mount_point": 'No se pudo determinar el punto de montaje.',
+        "err_sam_not_found": 'No se encontró ningún archivo SAM. Seleccione primero una partición.',
+        "err_username_empty": 'El nombre de usuario no puede estar vacío.',
+        "err_chntpw_failed": 'Error al leer',
+        "err_reset_failed": 'Error al restablecer',
+        "err_pkexec_missing": 'pkexec no está instalado. Sin pkexec no se pueden realizar acciones privilegiadas.',
+        "err_unmount_failed": 'Error al desmontar',
+        "title_info": 'Información',
+        "title_confirm": 'Confirmación',
+        "title_success": 'Éxito',
+        "title_warning": 'Advertencia',
+        "info_select_partition": 'Seleccione una partición.',
+        "info_mount_confirm": '¿Montar la partición {device}?\nSe requieren privilegios de administrador.',
+        "info_reset_confirm": "La contraseña del usuario '{username}' se borrará (eliminará).\n\n¿Continuar?",
+        "info_reset_cleared": "✅  Contraseña de '{username}' borrada correctamente.",
+        "info_log_sam": '📂  Archivo SAM: {path}',
+        "info_log_userlist": '📋  Lista de usuarios:\n{output}',
+        "info_log_reset": "🔄  Borrando la contraseña de '{username}' …",
+        "info_log_error": '❌  Error: {error}',
+        "info_backup_created": '💾  Copia de seguridad creada: {path}',
+        "info_backup_failed": '⚠️  No se pudo crear una copia de seguridad – se continúa de todos modos.',
+        "warn_hiberfil_title": 'Hibernación / inicio rápido detectado',
+        "warn_hiberfil_text": 'Se encontró el archivo hiberfil.sys en esta partición. Esto indica que Windows está hibernado o se apagó con el inicio rápido activado.\n\nEl acceso de escritura a una partición de este tipo puede dañar el sistema de archivos.\n\nInicie Windows, desactive el inicio rápido y apáguelo por completo antes de continuar.\n\n¿Continuar de todos modos?',
+        "btn_unmount": 'Desmontar partición',
+        "info_unmount_confirm": '¿Desmontar la partición {device}?',
+        "info_unmount_success": '✅  Partición {device} desmontada correctamente.',
+    },
+    "pt_br": {
+        "window_title": 'Windows Password Finder – {distro}',
+        "title_label": '🔐  Windows Password Finder',
+        "subtitle_label": 'Mostrar usuários · Redefinir senha  ·  {distro}',
+        "distro_info": '🐧  {name}  ·  chntpw: {chntpw}  ·  udisksctl: {udisksctl}',
+        "hint_text": "• Esta ferramenta mostra os nomes de usuário do arquivo SAM do Windows.\n• A senha atual não pode ser exibida (ela está criptografada com hash).\n• 'Redefinir senha' apaga (remove) a senha do usuário.\n• O chntpw não pode definir uma nova senha arbitrária, apenas apagá-la.\n• Antes de cada alteração, uma cópia de backup do arquivo SAM é criada automaticamente.\n• Todas as ações exigem privilégios de administrador (pkexec).",
+        "section_partitions": 'Partições do Windows',
+        "btn_refresh": 'Reexaminar partições',
+        "btn_mount": 'Montar partição selecionada e mostrar usuários',
+        "btn_reset": 'Redefinir senha',
+        "section_log": 'Saída',
+        "log_placeholder": 'A saída das ações aparecerá aqui …',
+        "menu_file": 'Arquivo',
+        "menu_language": 'Idioma',
+        "menu_quit": 'Sair',
+        "menu_help": 'Ajuda',
+        "menu_anleitung": 'Instruções',
+        "menu_about": 'Sobre',
+        "settings_ok": 'OK',
+        "settings_cancel": 'Cancelar',
+        "help_title": 'Instruções',
+        "help_text": "<h2>📖 Instruções – Windows Password Finder</h2><p>Esta ferramenta permite redefinir as senhas de usuários locais do Windows.</p><h3>Passo a passo:</h3><ol><li><b>Selecionar a partição do Windows:</b> A lista mostra todas as partições NTFS/FAT detectadas. Clique na partição desejada (geralmente a maior).</li><li><b>Montar (se necessário):</b> Clique em <i>„Montar partição selecionada e mostrar usuários“</i>. Será solicitada sua senha de administrador (via pkexec).</li><li><b>Mostrar a lista de usuários:</b> Após a montagem bem-sucedida, o arquivo SAM é lido e os nomes de usuário são exibidos.</li><li><b>Redefinir a senha:</b> Clique em <i>„Redefinir senha“</i> e digite o nome de usuário. A senha desse usuário será então apagada (removida). O chntpw não pode definir uma senha arbitrária, apenas apagá-la – portanto, qualquer texto digitado no campo de senha é ignorado.</li><li><b>Sair ou reiniciar:</b> Para que as alterações tenham efeito, você precisa sair da conta ou reiniciar o sistema.</li></ol><h3>Observações importantes:</h3><ul><li>A senha atual <b>não pode</b> ser exibida (ela está criptografada com hash).</li><li>Esta ferramenta funciona apenas para usuários <b>locais</b> do Windows (não contas de domínio).</li><li>Em partições criptografadas com <b>BitLocker</b>, o arquivo SAM não pode ser lido.</li><li>Se o Windows foi desligado com a <b>inicialização rápida</b> ativada ou está em <b>hibernação</b> (hiberfil.sys presente), a ferramenta avisa antes de montar – desligue o Windows completamente antes para evitar danos ao sistema de arquivos.</li><li>Antes de cada alteração de senha, uma cópia de backup <code>SAM.bak</code> é criada automaticamente no mesmo diretório.</li><li>Todas as ações exigem privilégios de administrador (pkexec).</li></ul><p>Em caso de problemas, consulte a <a href='https://github.com/yourusername/windows-passwort-finder#readme'>documentação</a>.</p>",
+        "about_title": 'Sobre',
+        "about_text": "<h2>Windows Password Finder</h2><p><b>Versão:</b> 1.08</p><p>Uma interface gráfica para a ferramenta <b>chntpw</b>.</p><p>Desenvolvido com PyQt6 e com carinho pela comunidade de código aberto.</p><p>© 2025 – Jürg Rechsteiner</p><p><a href='https://github.com/wergosam/chntpw-gui'>Repositório no GitHub</a></p>",
+        "pw_dialog_title": 'Redefinir senha',
+        "pw_username": 'Nome de usuário:',
+        "pw_new_password": 'Nova senha (não suportado pelo chntpw – apenas apagamento é possível):',
+        "pw_hint": 'Observação: o chntpw não pode definir uma nova senha arbitrária. A senha do usuário é sempre apagada (removida); qualquer texto digitado aqui é ignorado.',
+        "err_no_partition": 'Nenhuma partição do Windows encontrada.',
+        "err_no_sam": 'Nenhum arquivo SAM encontrado em {path}.\nPode não ser uma partição de sistema do Windows.',
+        "err_mount_failed": 'Erro de montagem',
+        "err_mount_detail": 'Erro ao montar {device}:\n{error}',
+        "err_mount_point": 'Não foi possível determinar o ponto de montagem.',
+        "err_sam_not_found": 'Nenhum arquivo SAM encontrado. Selecione primeiro uma partição.',
+        "err_username_empty": 'O nome de usuário não pode estar vazio.',
+        "err_chntpw_failed": 'Erro ao ler',
+        "err_reset_failed": 'Erro ao redefinir',
+        "err_pkexec_missing": 'O pkexec não está instalado. Sem o pkexec, não é possível executar ações privilegiadas.',
+        "err_unmount_failed": 'Erro ao desmontar',
+        "title_info": 'Informação',
+        "title_confirm": 'Confirmação',
+        "title_success": 'Sucesso',
+        "title_warning": 'Aviso',
+        "info_select_partition": 'Selecione uma partição.',
+        "info_mount_confirm": 'Montar a partição {device}?\nSão necessários privilégios de administrador.',
+        "info_reset_confirm": "A senha do usuário '{username}' será apagada (removida).\n\nContinuar?",
+        "info_reset_cleared": "✅  Senha de '{username}' apagada com sucesso.",
+        "info_log_sam": '📂  Arquivo SAM: {path}',
+        "info_log_userlist": '📋  Lista de usuários:\n{output}',
+        "info_log_reset": "🔄  Apagando a senha de '{username}' …",
+        "info_log_error": '❌  Erro: {error}',
+        "info_backup_created": '💾  Backup criado: {path}',
+        "info_backup_failed": '⚠️  Não foi possível criar um backup – a operação continuará mesmo assim.',
+        "warn_hiberfil_title": 'Hibernação / inicialização rápida detectada',
+        "warn_hiberfil_text": 'O arquivo hiberfil.sys foi encontrado nesta partição. Isso indica que o Windows está hibernado ou foi desligado com a inicialização rápida ativada.\n\nO acesso de gravação a uma partição desse tipo pode danificar o sistema de arquivos.\n\nInicie o Windows, desative a inicialização rápida e desligue-o completamente antes de continuar.\n\nContinuar mesmo assim?',
+        "btn_unmount": 'Desmontar partição',
+        "info_unmount_confirm": 'Desmontar a partição {device}?',
+        "info_unmount_success": '✅  Partição {device} desmontada com sucesso.',
+    },
+}
+
+# Native Sprachnamen für das "Sprache"-Flyout-Menü (Reihenfolge = Anzeigereihenfolge).
+# Sprachnamen werden immer in ihrer eigenen Sprache angezeigt (wie z.B. in Browsern üblich),
+# unabhängig von der aktuell eingestellten Oberflächensprache.
+LANGUAGE_NAMES = {
+    "de": "Deutsch",
+    "en": "English",
+    "fr": "Français",
+    "it": "Italiano",
+    "es": "Español",
+    "pt_br": "Português (Brasil)",
 }
 
 current_lang = "de"
@@ -271,11 +571,19 @@ def get_system_install_commands():
     return cmds.get(distro, None)
 
 def run_command(cmd, description="Befehl", check=True):
+    """Führt einen Befehl aus. Strings mit Shell-Operatoren (&&, |, ;) werden
+    über die Shell ausgeführt, einfache Strings wortweise gesplittet, Listen
+    direkt als argv übergeben."""
     print(f"▶ {description} …")
     try:
         if isinstance(cmd, str):
-            cmd = cmd.split()
-        proc = subprocess.run(cmd, check=check, capture_output=True, text=True)
+            use_shell = any(tok in cmd for tok in ("&&", "||", "|", ";"))
+            if use_shell:
+                proc = subprocess.run(cmd, shell=True, check=check, capture_output=True, text=True)
+            else:
+                proc = subprocess.run(cmd.split(), check=check, capture_output=True, text=True)
+        else:
+            proc = subprocess.run(cmd, check=check, capture_output=True, text=True)
         if proc.stdout:
             print(proc.stdout)
         if proc.stderr:
@@ -286,12 +594,18 @@ def run_command(cmd, description="Befehl", check=True):
         return False
 
 def install_pyqt6():
+    # Auf Arch/Manjaro & Co. ist PyQt6 bereits als Paketabhängigkeit (python-pyqt6)
+    # deklariert; pip install --user schlägt dort wegen PEP 668
+    # (externally-managed-environment) typischerweise fehl. Daher bevorzugt
+    # pacman verwenden, wenn verfügbar.
+    if DISTRO_FAMILY == "arch" and shutil.which("pacman"):
+        print("📦 Installiere PyQt6 über pacman (python-pyqt6) …")
+        return run_command(["sudo", "pacman", "-S", "--needed", "--noconfirm", "python-pyqt6"],
+                            "PyQt6 Installation (pacman)")
     pip_cmd = shutil.which("pip") or shutil.which("pip3")
     if not pip_cmd:
         print("⚠ pip nicht gefunden. Versuche python3 -m pip …")
         pip_cmd = "python3 -m pip"
-    else:
-        pip_cmd = f"{pip_cmd}"
     cmd = [pip_cmd, "install", "--user", "PyQt6"]
     print(f"📦 Installiere PyQt6 via {pip_cmd} …")
     return run_command(cmd, "PyQt6 Installation")
@@ -307,6 +621,13 @@ def install_system_packages():
     return run_command(cmd, "Systempaket-Installation")
 
 def ensure_dependencies():
+    """Prüft benötigte Abhängigkeiten und bietet ggf. deren Installation an.
+
+    Wichtig: input() funktioniert nur, wenn ein Terminal angehängt ist. Wird
+    das Programm über eine .desktop-Datei (Terminal=false) gestartet, gibt es
+    kein Terminal, und input() würde mit EOFError abstürzen. In diesem Fall
+    wird stattdessen eine Fehlermeldung ausgegeben (und, falls möglich, eine
+    Desktop-Benachrichtigung gesendet) und das Programm sauber beendet."""
     missing = []
     try:
         import PyQt6
@@ -317,6 +638,8 @@ def ensure_dependencies():
         missing.append("chntpw")
     if not shutil.which("udisksctl"):
         missing.append("udisksctl (aus Paket udisks2)")
+    if not shutil.which("pkexec"):
+        missing.append("pkexec (aus Paket polkit)")
 
     if not missing:
         print("✅ Alle Abhängigkeiten sind vorhanden.")
@@ -326,6 +649,24 @@ def ensure_dependencies():
     for pkg in missing:
         print(f"   - {pkg}")
     print()
+
+    if not sys.stdin.isatty():
+        # Kein Terminal angehängt -> input() würde abstürzen.
+        hint_lines = ["chntpw-gui: Fehlende Abhängigkeiten – siehe Terminal-Ausgabe."]
+        cmd = get_system_install_commands()
+        if cmd:
+            hint_lines.append(f"Bitte manuell installieren: {cmd}")
+        if "PyQt6" in missing:
+            hint_lines.append("PyQt6 fehlt – bitte über den Paketmanager Ihrer Distribution installieren.")
+        for line in hint_lines:
+            print(line)
+        if shutil.which("notify-send"):
+            try:
+                subprocess.run(["notify-send", "-u", "critical", "chntpw-gui",
+                                 "\n".join(hint_lines)], check=False)
+            except Exception:
+                pass
+        return False
 
     answer = input("Möchten Sie die fehlenden Pakete installieren? (j/n): ").strip().lower()
     if answer not in ("j", "ja", "y", "yes"):
@@ -341,7 +682,7 @@ def ensure_dependencies():
             print("   pip install --user PyQt6")
             return False
 
-    system_missing = [p for p in missing if p in ("chntpw", "udisksctl") or p.startswith("udisksctl")]
+    system_missing = [p for p in missing if p.startswith(("chntpw", "udisksctl", "pkexec"))]
     if system_missing:
         print("\n🔧 Installiere Systempakete …")
         success &= install_system_packages()
@@ -349,7 +690,7 @@ def ensure_dependencies():
             print("❌ Systempakete konnten nicht installiert werden.")
             return False
 
-    if not shutil.which("chntpw") or not shutil.which("udisksctl"):
+    if not shutil.which("chntpw") or not shutil.which("udisksctl") or not shutil.which("pkexec"):
         print("⚠ Nach der Installation immer noch nicht gefunden. Bitte manuell nachhelfen.")
         return False
 
@@ -367,6 +708,8 @@ def main():
     global current_lang
     config = load_config()
     current_lang = config.get("language", "de")
+    if current_lang not in LANGUAGES:
+        current_lang = "de"
 
     if not ensure_dependencies():
         sys.exit(1)
@@ -375,10 +718,10 @@ def main():
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
         QListWidget, QListWidgetItem, QPushButton, QLabel, QTextEdit,
         QFrame, QMessageBox, QDialog, QDialogButtonBox, QLineEdit, QFormLayout,
-        QProgressBar, QComboBox
+        QProgressBar
     )
     from PyQt6.QtCore import Qt, QThread, pyqtSignal
-    from PyQt6.QtGui import QAction
+    from PyQt6.QtGui import QAction, QActionGroup
 
     import json
 
@@ -462,25 +805,94 @@ def main():
                 return str(sam)
         return None
 
+    def hiberfil_present(mount_path):
+        """Prüft, ob die Partition im Ruhezustand ist bzw. mit aktiviertem
+        Schnellstart heruntergefahren wurde (hiberfil.sys im Wurzelverzeichnis,
+        Gross-/Kleinschreibung je nach Dateisystem unterschiedlich)."""
+        base = Path(mount_path)
+        for name in ("hiberfil.sys", "Hiberfil.sys", "HIBERFIL.SYS"):
+            if (base / name).is_file():
+                return True
+        return False
+
+    def unmount_partition(device):
+        try:
+            proc = subprocess.run(
+                ["udisksctl", "unmount", "-b", device],
+                capture_output=True,
+                text=True,
+                check=False
+            )
+            if proc.returncode != 0:
+                error = proc.stderr.strip() or proc.stdout.strip()
+                return False, error
+            return True, None
+        except Exception as e:
+            return False, str(e)
+
     def run_chntpw_command(cmd_args):
+        """Nicht-interaktive, lesende chntpw-Aufrufe (z.B. -l zum Auflisten)."""
         if not shutil.which("chntpw"):
             return None, "chntpw ist nicht installiert."
+        if not shutil.which("pkexec"):
+            return None, tr("err_pkexec_missing")
         try:
-            if shutil.which("pkexec"):
-                output = subprocess.check_output(
-                    ["pkexec", "chntpw"] + cmd_args,
-                    stderr=subprocess.STDOUT,
-                    text=True
-                )
-            else:
-                output = subprocess.check_output(
-                    ["sudo", "chntpw"] + cmd_args,
-                    stderr=subprocess.STDOUT,
-                    text=True
-                )
+            output = subprocess.check_output(
+                ["pkexec", "chntpw"] + cmd_args,
+                stderr=subprocess.STDOUT,
+                text=True
+            )
             return output, None
         except subprocess.CalledProcessError as e:
             return None, f"Fehler (Code {e.returncode}):\n{e.output}"
+        except Exception as e:
+            return None, str(e)
+
+    def backup_sam_file(sam_path):
+        """Legt vor einer Änderung eine Sicherungskopie SAM.bak an (überschreibt
+        keine bereits vorhandene Sicherung). Gibt (erfolgreich, backup_path) zurück."""
+        backup_path = sam_path + ".bak"
+        if not shutil.which("pkexec"):
+            return False, backup_path
+        try:
+            proc = subprocess.run(
+                ["pkexec", "cp", "-n", sam_path, backup_path],
+                capture_output=True, text=True, check=False
+            )
+            return proc.returncode == 0, backup_path
+        except Exception:
+            return False, backup_path
+
+    def run_chntpw_reset_password(sam_path, username):
+        """Löscht (leert) das Passwort eines Benutzers interaktiv über chntpw.
+
+        chntpw unterstützt in der Standardversion kein Setzen eines beliebigen
+        neuen Passworts über die Kommandozeile, sondern nur das Löschen über
+        das interaktive Benutzermenü (Option '1'). Die Menüauswahl wird daher
+        über stdin an den Prozess übergeben; es wird zu keinem Zeitpunkt ein
+        Passwort als Kommandozeilenargument übergeben oder geloggt."""
+        if not shutil.which("chntpw"):
+            return None, "chntpw ist nicht installiert."
+        if not shutil.which("pkexec"):
+            return None, tr("err_pkexec_missing")
+        # Menüfolge: Benutzer ist bereits über -u ausgewählt ->
+        # "1" = Passwort löschen, "y" = Bestätigen, "q" = Menü verlassen,
+        # "y" = Änderungen in die Hives schreiben
+        menu_input = "1\ny\nq\ny\n"
+        try:
+            proc = subprocess.run(
+                ["pkexec", "chntpw", "-u", username, sam_path],
+                input=menu_input,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            output = (proc.stdout or "") + (proc.stderr or "")
+            if proc.returncode != 0:
+                return None, f"Fehler (Code {proc.returncode}):\n{output}"
+            return output, None
+        except subprocess.TimeoutExpired:
+            return None, "Zeitüberschreitung bei chntpw (dauerte länger als 30 Sekunden)."
         except Exception as e:
             return None, str(e)
 
@@ -700,6 +1112,8 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             self.username_edit = QLineEdit()
             self.password_edit = QLineEdit()
             self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+            self.password_edit.setEnabled(False)
+            self.password_edit.setToolTip(tr("pw_hint"))
             form.addRow(self.username_label, self.username_edit)
             form.addRow(self.password_label, self.password_edit)
             layout.addLayout(form)
@@ -745,9 +1159,25 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
         def _setup_menu(self):
             menubar = self.menuBar()
             self.file_menu = menubar.addMenu(tr("menu_file"))
-            self.settings_action = QAction(tr("menu_settings"), self)
-            self.settings_action.triggered.connect(self.show_settings)
-            self.file_menu.addAction(self.settings_action)
+
+            # Sprache direkt als Flyout-Untermenü im "Datei"-Menü (kein separates
+            # Einstellungen-Fenster mehr) – Auswahl wirkt sofort.
+            self.language_menu = self.file_menu.addMenu(tr("menu_language"))
+            self.language_group = QActionGroup(self)
+            self.language_group.setExclusive(True)
+            self.language_actions = {}
+            for code, native_name in LANGUAGE_NAMES.items():
+                action = QAction(native_name, self, checkable=True)
+                action.setChecked(code == current_lang)
+                action.triggered.connect(lambda checked, c=code: self.on_language_selected(c))
+                self.language_group.addAction(action)
+                self.language_menu.addAction(action)
+                self.language_actions[code] = action
+
+            self.file_menu.addSeparator()
+            self.quit_action = QAction(tr("menu_quit"), self)
+            self.quit_action.triggered.connect(self.close)
+            self.file_menu.addAction(self.quit_action)
 
             self.help_menu = menubar.addMenu(tr("menu_help"))
             self.anleitung_action = QAction(tr("menu_anleitung"), self)
@@ -770,11 +1200,13 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             self.section_partitions_label.setText(tr("section_partitions"))
             self.refresh_btn.setText(tr("btn_refresh"))
             self.mount_btn.setText(tr("btn_mount"))
+            self.unmount_btn.setText(tr("btn_unmount"))
             self.reset_btn.setText(tr("btn_reset"))
             self.section_log_label.setText(tr("section_log"))
             self.log.setPlaceholderText(tr("log_placeholder"))
             self.file_menu.setTitle(tr("menu_file"))
-            self.settings_action.setText(tr("menu_settings"))
+            self.language_menu.setTitle(tr("menu_language"))
+            self.quit_action.setText(tr("menu_quit"))
             self.help_menu.setTitle(tr("menu_help"))
             self.anleitung_action.setText(tr("menu_anleitung"))
             self.about_action.setText(tr("menu_about"))
@@ -844,8 +1276,12 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             self.reset_btn.setObjectName("btnReset")
             self.reset_btn.setEnabled(False)
             self.reset_btn.clicked.connect(self.on_reset_clicked)
+            self.unmount_btn = QPushButton()
+            self.unmount_btn.setObjectName("btnSmall")
+            self.unmount_btn.clicked.connect(self.on_unmount_clicked)
             btn_row.addWidget(self.refresh_btn)
             btn_row.addWidget(self.mount_btn)
+            btn_row.addWidget(self.unmount_btn)
             btn_row.addWidget(self.reset_btn)
             root.addLayout(btn_row)
             root.addWidget(make_divider(self._theme_name))
@@ -868,36 +1304,14 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             self._theme_name = "dark" if self._theme_name == "light" else "light"
             self._apply_theme()
 
-        # ─── Einstellungen ─────────────────────────────────────────────
-        def show_settings(self):
+        # ─── Sprache ───────────────────────────────────────────────────
+        def on_language_selected(self, code):
             global current_lang
-            dialog = QDialog(self)
-            dialog.setWindowTitle(tr("settings_title"))
-            layout = QVBoxLayout(dialog)
-
-            lang_layout = QHBoxLayout()
-            lang_label = QLabel(tr("settings_language"))
-            lang_combo = QComboBox()
-            lang_combo.addItem(tr("settings_lang_de"), "de")
-            lang_combo.addItem(tr("settings_lang_en"), "en")
-            idx = lang_combo.findData(current_lang)
-            if idx >= 0:
-                lang_combo.setCurrentIndex(idx)
-            lang_layout.addWidget(lang_label)
-            lang_layout.addWidget(lang_combo)
-            layout.addLayout(lang_layout)
-
-            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-            buttons.accepted.connect(dialog.accept)
-            buttons.rejected.connect(dialog.reject)
-            layout.addWidget(buttons)
-
-            if dialog.exec() == QDialog.DialogCode.Accepted:
-                new_lang = lang_combo.currentData()
-                if new_lang != current_lang:
-                    current_lang = new_lang
-                    save_config({"language": current_lang})
-                    self.retranslate_ui()
+            if code == current_lang:
+                return
+            current_lang = code
+            save_config({"language": current_lang})
+            self.retranslate_ui()
 
         # ─── Hilfe ─────────────────────────────────────────────────────
         def show_help(self):
@@ -914,10 +1328,20 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
 
         def show_about(self):
             about_text = tr("about_text")
-            QMessageBox.about(self, tr("about_title"), about_text)
+            dlg = QMessageBox(self)
+            dlg.setWindowTitle(tr("about_title"))
+            dlg.setIcon(QMessageBox.Icon.Information)
+            dlg.setTextFormat(Qt.TextFormat.RichText)
+            dlg.setText(f"<div style='font-size:9pt;'>{about_text}</div>")
+            dlg.exec()
 
         # ─── Partitionen laden ─────────────────────────────────────────
+        def _worker_busy(self):
+            return getattr(self, "worker", None) is not None and self.worker.isRunning()
+
         def refresh_partitions(self):
+            if self._worker_busy():
+                return
             self.progress.setVisible(True)
             self.progress.setRange(0, 0)
             self.refresh_btn.setEnabled(False)
@@ -957,13 +1381,16 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
         def on_worker_error(self, error_msg):
             self.progress.setVisible(False)
             self.refresh_btn.setEnabled(True)
-            QMessageBox.critical(self, tr("err_mount_failed"), f"{tr('err_mount_detail', device='', error=error_msg)}")
+            self.mount_btn.setEnabled(True)
+            QMessageBox.critical(self, tr("err_mount_failed"), error_msg)
 
         # ─── Mount ─────────────────────────────────────────────────────
         def on_mount_clicked(self):
+            if self._worker_busy():
+                return
             selected = self.list_widget.currentItem()
             if not selected:
-                QMessageBox.information(self, tr("info_select_partition"), tr("info_select_partition"))
+                QMessageBox.information(self, tr("title_info"), tr("info_select_partition"))
                 return
             part = selected.data(Qt.ItemDataRole.UserRole)
             if not part:
@@ -971,14 +1398,16 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             device = part["device"]
             mountpoint = part["mountpoint"]
             if mountpoint and Path(mountpoint).is_dir():
+                if not self._confirm_hiberfil(mountpoint):
+                    return
                 sam_path = find_sam_file_on_mount(mountpoint)
                 if sam_path:
                     self.show_user_list(sam_path)
                     return
                 else:
-                    QMessageBox.critical(self, tr("err_no_sam"), tr("err_no_sam", path=mountpoint))
+                    QMessageBox.critical(self, tr("err_mount_failed"), tr("err_no_sam", path=mountpoint))
                     return
-            reply = QMessageBox.question(self, tr("info_mount_confirm", device=device),
+            reply = QMessageBox.question(self, tr("title_confirm"),
                                          tr("info_mount_confirm", device=device),
                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes:
@@ -991,6 +1420,15 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             self.worker.finished.connect(lambda res: self.on_mount_finished(res, device))
             self.worker.error.connect(self.on_worker_error)
             self.worker.start()
+
+        def _confirm_hiberfil(self, mount_path):
+            """Warnt, falls die Partition im Ruhezustand/Schnellstart ist.
+            Gibt True zurück, wenn fortgefahren werden soll."""
+            if not hiberfil_present(mount_path):
+                return True
+            reply = QMessageBox.warning(self, tr("warn_hiberfil_title"), tr("warn_hiberfil_text"),
+                                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            return reply == QMessageBox.StandardButton.Yes
 
         def on_mount_finished(self, result, device):
             self.progress.setVisible(False)
@@ -1005,12 +1443,38 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
             if not mount_path:
                 QMessageBox.critical(self, tr("err_mount_failed"), tr("err_mount_point"))
                 return
+            if not self._confirm_hiberfil(mount_path):
+                return
             sam_path = find_sam_file_on_mount(mount_path)
             if sam_path:
                 self.show_user_list(sam_path)
                 self.refresh_partitions()
             else:
-                QMessageBox.critical(self, tr("err_no_sam"), tr("err_no_sam", path=mount_path))
+                QMessageBox.critical(self, tr("err_mount_failed"), tr("err_no_sam", path=mount_path))
+
+        # ─── Aushängen ──────────────────────────────────────────────────
+        def on_unmount_clicked(self):
+            selected = self.list_widget.currentItem()
+            if not selected:
+                QMessageBox.information(self, tr("title_info"), tr("info_select_partition"))
+                return
+            part = selected.data(Qt.ItemDataRole.UserRole)
+            if not part or not part.get("mountpoint"):
+                return
+            device = part["device"]
+            reply = QMessageBox.question(self, tr("title_confirm"),
+                                         tr("info_unmount_confirm", device=device),
+                                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            ok, error = unmount_partition(device)
+            if ok:
+                self.log.append(tr("info_unmount_success", device=device))
+                self.current_sam_path = None
+                self.reset_btn.setEnabled(False)
+                self.refresh_partitions()
+            else:
+                QMessageBox.critical(self, tr("err_unmount_failed"), error or "")
 
         # ─── Benutzerliste ────────────────────────────────────────────
         def show_user_list(self, sam_path):
@@ -1034,37 +1498,36 @@ QProgressBar::chunk {{ background-color: {accent}; border-radius: 6px; }}
         # ─── Passwort zurücksetzen ────────────────────────────────────
         def on_reset_clicked(self):
             if not self.current_sam_path:
-                QMessageBox.critical(self, tr("err_sam_not_found"), tr("err_sam_not_found"))
+                QMessageBox.critical(self, tr("title_warning"), tr("err_sam_not_found"))
                 return
             dialog = PasswordDialog(self)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
-            username, new_password = dialog.get_data()
+            username, _ignored_password = dialog.get_data()
             if not username:
-                QMessageBox.warning(self, tr("err_username_empty"), tr("err_username_empty"))
+                QMessageBox.warning(self, tr("title_warning"), tr("err_username_empty"))
                 return
-            if new_password:
-                action = tr("info_reset_set", password=new_password)
-            else:
-                action = tr("info_reset_remove")
-            reply = QMessageBox.question(self, tr("info_reset_confirm", username=username, action=action),
-                                         tr("info_reset_confirm", username=username, action=action),
+            reply = QMessageBox.question(self, tr("title_confirm"),
+                                         tr("info_reset_confirm", username=username),
                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes:
                 return
+
+            backup_ok, backup_path = backup_sam_file(self.current_sam_path)
+            if backup_ok:
+                self.log.append(tr("info_backup_created", path=backup_path))
+            else:
+                self.log.append(tr("info_backup_failed"))
+
             self.log.append(tr("info_log_reset", username=username))
-            cmd_args = ["-u", username, "-p", new_password, self.current_sam_path]
-            output, error = run_chntpw_command(cmd_args)
+            output, error = run_chntpw_reset_password(self.current_sam_path, username)
             if error:
                 QMessageBox.critical(self, tr("err_reset_failed"), error)
                 self.log.append(tr("info_log_error", error=error))
             else:
-                if new_password:
-                    self.log.append(tr("info_reset_changed", username=username))
-                else:
-                    self.log.append(tr("info_reset_cleared", username=username))
-                QMessageBox.information(self, tr("info_reset_success", username=username, output=output),
-                                        tr("info_reset_success", username=username, output=output))
+                self.log.append(tr("info_reset_cleared", username=username))
+                QMessageBox.information(self, tr("title_success"),
+                                        tr("info_reset_cleared", username=username))
 
     # ─── App starten ──────────────────────────────────────────────────
     app = QApplication(sys.argv)
